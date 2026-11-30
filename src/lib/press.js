@@ -4,7 +4,7 @@ import { supabase } from './supabase'
 import { canonicalize, siteOf, kindOf } from './url'
 
 export async function loadProfiles() {
-  const { data, error } = await supabase.from('profiles').select('id, user_id, display_name, short_name, color, is_me, avatar_url, solo').order('created_at')
+  const { data, error } = await supabase.from('profiles').select('id, user_id, display_name, short_name, color, is_me, avatar_url, solo, kindle').order('created_at')
   if (error) throw error
   return data
 }
@@ -159,4 +159,23 @@ export async function loadPublicArticle(token) {
   const { data, error } = await supabase.rpc('press_public_article', { p_token: token })
   if (error) throw error
   return data?.[0] || null
+}
+
+/* Send to Kindle, for whoever has profiles.kindle. The app only queues the
+ * ask; kindle/sender.py on the Beelink builds the book and mails it. */
+export async function sendToKindle(articleId) {
+  const { error } = await supabase.rpc('press_send_to_kindle', { p_article_id: articleId })
+  if (error) throw error
+}
+
+/* My latest send of this article, or null. RLS shows me only my own. */
+export async function latestKindleSend(articleId) {
+  const { data, error } = await supabase
+    .from('kindle_sends')
+    .select('id, status, error, note, requested_at, sent_at')
+    .eq('article_id', articleId)
+    .order('requested_at', { ascending: false })
+    .limit(1)
+  if (error) throw error
+  return data[0] || null
 }

@@ -1,0 +1,26 @@
+# Send to Kindle for Press. Lives on the Beelink at ~/apps/press-kindle.
+#
+# No env file of its own:
+#   ../press-fetcher/press.env   SUPABASE_URL, SUPABASE_SERVICE_KEY (the Press project)
+#   ~/media-bridge/bridge.env    mounted read-only; sender.py reads KINDLE_EMAIL,
+#                                GMAIL_USER and GMAIL_APP_PASSWORD from it and
+#                                nothing else. The bridge mails books to the same
+#                                Kindle from the same account.
+#
+# Redeploy: scp sender.py, then `docker restart press-kindle`.
+# docker compose up -d && docker logs -f press-kindle
+services:
+  press-kindle:
+    image: python:3.12-alpine
+    container_name: press-kindle
+    restart: unless-stopped
+    command: ["python", "-u", "/app/sender.py"]
+    env_file: ../press-fetcher/press.env
+    volumes:
+      - ./sender.py:/app/sender.py:ro
+      - /home/nate/media-bridge/bridge.env:/run/bridge.env:ro
+    read_only: true
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }

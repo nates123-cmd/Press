@@ -35,6 +35,7 @@ iMessage group chat (chat.db on Nate's Mac)
 | `supabase/migrations/` | Schema, RLS, the auth trigger, the seed. Applied with `supabase db query --linked -f <file>`. |
 | `poller/` | Mac side: `chatdb-dump.c`, `press_poller.py`, the launchd plist, `install.sh`. |
 | `fetcher/` | Beelink side: `fetch.mjs` (queue loop), `extract.mjs` (runs in-page), Dockerfile, compose. |
+| `kindle/` | Beelink side: `sender.py` builds an EPUB from a cached article and emails it to the Kindle. One person has the button (`profiles.kindle`). |
 | `scripts/` | `invite.mjs`, `dev-link.mjs` (one-shot sign-in link for local dev). |
 | `DESIGN.md` | The look. Read it before touching CSS. |
 
@@ -70,3 +71,26 @@ cd ~/apps/press-fetcher && docker compose up -d --build && docker logs -f press-
 `press.env` holds the service key. `state/nyt-state.json` is the NYT session.
 `docker compose run --rm press-fetcher node fetch.mjs --url <u>` renders one
 link and prints what the reader would get, writing nothing.
+
+### Send to Kindle
+
+One profile has it (`profiles.kindle`, set for the chat owner in the migration);
+nobody else sees the button and the rpc refuses them. The reader's "Send to
+Kindle" and the long-press sheet call `press_send_to_kindle(article)`, which
+queues a row in `kindle_sends`. `~/apps/press-kindle` on the Beelink
+(`kindle/sender.py`, standard library only) polls every 15 s, builds an EPUB
+(text, pictures, hero as the cover) and mails it from Gmail to the
+Send-to-Kindle address. The app shows Sending, then Sent; a second copy takes
+two taps.
+
+```
+scp kindle/sender.py nate@100.111.77.98:apps/press-kindle/ && ssh nate@100.111.77.98 docker restart press-kindle
+ssh nate@100.111.77.98 docker logs -f press-kindle
+python3 kindle/sender.py --build article.json out.epub     # build one book, send nothing
+```
+
+The Kindle address and the Gmail login are not here and not in a Press env
+file: the container mounts the media bridge's `bridge.env` read-only and reads
+three values from it. Give someone else the button with
+`update profiles set kindle = true ...`, but the sender mails one address, so
+a second reader needs a per-profile address first.
