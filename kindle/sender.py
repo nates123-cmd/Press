@@ -2,19 +2,25 @@
 """Send to Kindle for Press. Lives on the Beelink at ~/apps/press-kindle.
 
 The app queues a row in `kindle_sends`. This loop picks it up, builds an EPUB
-from the cached article (text, pictures, a cover), and emails it to the
-Send-to-Kindle address. Amazon converts it and it shows up in the Kindle
-library on the next sync.
+from the cached article (text, pictures, a cover) and puts it on the Kindle.
 
-Standard library only, same as share/server.py.
+Two ways to get it there, KINDLE_DELIVERY picks one:
 
-Why email and why Gmail: Amazon has no API for personal documents, and it only
-accepts mail from an approved sender. The media bridge already mails books to
-the same Kindle from the same Gmail account, so this reads the three values it
-needs (KINDLE_EMAIL, GMAIL_USER, GMAIL_APP_PASSWORD) from the bridge's own env
-file, mounted read-only. Nothing is copied, and a rotated password is picked
-up here too. Brevo will not do: mail sent as a gmail address through Brevo
-fails SPF and Amazon drops it.
+  koreader (default)  The Kindle is jailbroken and read in KOReader. The book
+      is copied over SSH into /mnt/us/documents/Press/, where KOReader's file
+      browser shows it at once. The Kindle only answers while KOReader is open
+      and on the home network, so a send waits in the queue (note "waiting for
+      the Kindle") until it does. Its address drifts with DHCP: the last one
+      that worked is tried first, then the one ~/apps/kindlepush last found,
+      then a scan of the LAN for the SSH port.
+
+  email  Mail the EPUB to the Send-to-Kindle address. It lands in the stock
+      Kindle library, which KOReader cannot open. Needs the bridge's env file
+      mounted (see docker-compose.yml) for KINDLE_EMAIL, GMAIL_USER and
+      GMAIL_APP_PASSWORD. Brevo will not do: mail sent as a gmail address
+      through Brevo fails SPF and Amazon drops it.
+
+Standard library only, plus the ssh client for the koreader route.
 
     sender.py                               the loop
     sender.py --build article.json out.epub  build one EPUB from a row, send nothing
@@ -24,8 +30,12 @@ import html
 import io
 import json
 import os
+import ipaddress
 import re
+import shlex
 import smtplib
+import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -33,11 +43,21 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from xml.dom import minidom
 
 POLL_SECONDS = int(os.environ.get('KINDLE_POLL_SECONDS', '15'))
+DELIVERY = os.environ.get('KINDLE_DELIVERY', 'koreader')            # koreader | email
+SSH_PORT = int(os.environ.get('KINDLE_SSH_PORT', '2222'))
+SSH_KEY = os.environ.get('KINDLE_SSH_KEY', '/run/kindle_key')
+STATE_DIR = os.environ.get('KINDLE_STATE', '/state')
+HOST_HINT = os.environ.get('KINDLE_HOST_HINT', '/run/kindlepush/.host')   # what kindlepush last found
+SCAN_NET = os.environ.get('KINDLE_SCAN_NET', '192.168.4.0/22')
+SCAN_EVERY = 120                        # seconds between LAN scans while the Kindle is away
+DEST = os.environ.get('KINDLE_DEST', '/mnt/us/documents/Press')
+WAITING = 'waiting for the Kindle'
 MAX_ATTEMPTS = 3
 MAX_IMAGES = 40
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -91,7 +111,7 @@ ARTICLE_COLS = 'id,url,site,status,title,byline,dek,published_at,hero_image_url,
 
 def pending():
     q = ('kindle_sends?status=eq.pending&order=requested_at&limit=5'
-         '&select=id,attempts,profiles(kindle),articles(' + ARTICLE_COLS + ')')
+         '&select=id,attempts,note,profiles(kindle),articles(' + ARTICLE_COLS + ')')
     return api('GET', q) or []
 
 
@@ -325,6 +345,85 @@ def build_epub(a, fetch=fetch_image):
     return buf.getvalue(), len(files), skipped
 
 
+# ------------------------------------------------------------------ koreader
+def _read(path):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ''
+
+
+def _port_open(host, timeout=3.0):
+    try:
+        with socket.create_connection((host, SSH_PORT), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _ssh(host, command, data=None, timeout=120):
+    known = os.path.join(STATE_DIR, 'known_hosts')
+    return subprocess.run(
+        ['ssh', '-p', str(SSH_PORT), '-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6',
+         '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + known,
+         'root@' + host, command],
+        input=data, capture_output=True, timeout=timeout)
+
+
+def _is_kindle(host):
+    """The port answers and our key gets in. Anything else on the LAN that
+    happens to listen on the same port is not the Kindle."""
+    if not _port_open(host):
+        return False
+    try:
+        return _ssh(host, 'test -d /mnt/us/documents', timeout=20).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+_last_scan = [0.0]
+
+
+def find_kindle():
+    """The Kindle's address right now, or None when it is asleep or away."""
+    mine = os.path.join(STATE_DIR, 'host')
+    tried = []
+    for host in (_read(mine), _read(HOST_HINT), os.environ.get('KINDLE_HOST', '')):
+        if host and host not in tried:
+            tried.append(host)
+            if _is_kindle(host):
+                return host
+    if time.time() - _last_scan[0] < SCAN_EVERY:
+        return None
+    _last_scan[0] = time.time()
+    hosts = [str(h) for h in ipaddress.ip_network(SCAN_NET).hosts()]
+    with ThreadPoolExecutor(128) as ex:
+        hits = [h for h, ok in zip(hosts, ex.map(lambda h: _port_open(h, 0.7), hosts)) if ok]
+    for host in hits:
+        if host not in tried and _is_kindle(host):
+            log('Kindle found at', host)
+            with open(mine, 'w') as fh:
+                fh.write(host)
+            return host
+    return None
+
+
+def push(host, data, name):
+    """Copy the book into DEST. Written under a temporary name and renamed, so
+    KOReader never lists half a file. Raises unless the size on the Kindle
+    matches."""
+    dest = DEST + '/' + name
+    cmd = 'mkdir -p %s && cat > %s && mv %s %s && wc -c < %s' % (
+        shlex.quote(DEST), shlex.quote(dest + '.part'), shlex.quote(dest + '.part'), shlex.quote(dest), shlex.quote(dest))
+    r = _ssh(host, cmd, data=data, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError('The Kindle refused the copy: ' + r.stderr.decode('utf-8', 'replace').strip()[-160:])
+    got = r.stdout.decode().strip().split()[-1:] or ['']
+    if got[0] != str(len(data)):
+        raise RuntimeError('The copy came up short (%s of %d bytes)' % (got[0] or '0', len(data)))
+
+
 # ------------------------------------------------------------------ mail
 def mail(cfg, title, data, name):
     msg = EmailMessage()
@@ -344,36 +443,50 @@ def plain(e):
         return 'Gmail refused the login (the app password on the Beelink may have changed)'
     if isinstance(e, smtplib.SMTPException):
         return 'Gmail would not take the mail: ' + str(e)[:140]
+    if isinstance(e, subprocess.TimeoutExpired):
+        return 'The Kindle stopped answering partway through'
+    if isinstance(e, RuntimeError):
+        return str(e)[:200]
     if isinstance(e, (urllib.error.URLError, OSError)):
         return 'Network trouble on the Beelink: ' + str(e)[:140]
     return (type(e).__name__ + ': ' + str(e))[:200]
 
 
-def handle(row, cfg):
+def handle(row, cfg, host):
     sid, a = row['id'], row.get('articles') or {}
     attempts = (row.get('attempts') or 0) + 1
     if not (row.get('profiles') or {}).get('kindle'):
         return finish(sid, status='failed', attempts=attempts, error='No Kindle is set up for this person')
     if a.get('status') != 'ready' or not a.get('content_html'):
         return finish(sid, status='failed', attempts=attempts, error='The article has no cached text to send')
-    if not all(cfg.values()):
+    if DELIVERY == 'email' and not all(cfg.values()):
         return finish(sid, status='failed', attempts=attempts, error='The Kindle address or mail login is missing on the Beelink')
+    if DELIVERY != 'email' and not host:
+        # Not a failure and not a try: the Kindle is asleep. Say so once, wait.
+        if row.get('note') != WAITING:
+            finish(sid, note=WAITING, error=None)
+            log('send %s waits: the Kindle is not answering' % sid[:8])
+        return
     try:
         data, shown, skipped = build_epub(a)
         if len(data) > MAX_EPUB_BYTES:
-            return finish(sid, status='failed', attempts=attempts, error='Too big to email (%.0f MB)' % (len(data) / 1e6))
+            return finish(sid, status='failed', attempts=attempts, error='Too big to send (%.0f MB)' % (len(data) / 1e6))
         name = file_name(a.get('title'))
-        mail(cfg, (a.get('title') or 'Article').strip(), data, name)
+        if DELIVERY == 'email':
+            mail(cfg, (a.get('title') or 'Article').strip(), data, name)
+        else:
+            push(host, data, name)
     except Exception as e:
         final = attempts >= MAX_ATTEMPTS
         log('send %s failed (try %d of %d): %r' % (sid[:8], attempts, MAX_ATTEMPTS, e))
-        return finish(sid, attempts=attempts, error=plain(e), **({'status': 'failed'} if final else {}))
-    note = '%s, %.1f MB, %d picture%s' % (name, len(data) / 1e6, shown, '' if shown == 1 else 's')
+        return finish(sid, attempts=attempts, error=plain(e), note=None, **({'status': 'failed'} if final else {}))
+    where = 'emailed' if DELIVERY == 'email' else 'in KOReader under Press'
+    note = '%s: %s, %.1f MB, %d picture%s' % (where, name, len(data) / 1e6, shown, '' if shown == 1 else 's')
     if skipped:
         note += ', %d skipped' % skipped
     finish(sid, status='sent', attempts=attempts, error=None, note=note,
            sent_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
-    log('sent %s: %s' % (sid[:8], note))
+    log('sent %s %s' % (sid[:8], note))
 
 
 def main():
@@ -385,16 +498,22 @@ def main():
             fh.write(data)
         print('%s: %d bytes, %d pictures, %d skipped' % (file_name(a.get('title')), len(data), shown, skipped))
         return
-    cfg = bridge_values()
-    log('press-kindle up. kindle address %s, mail login %s' % (
-        'set' if cfg['KINDLE_EMAIL'] else 'MISSING', 'set' if cfg['GMAIL_USER'] and cfg['GMAIL_APP_PASSWORD'] else 'MISSING'))
+    cfg = bridge_values() if DELIVERY == 'email' else {}
+    if DELIVERY == 'email':
+        log('press-kindle up, by email. kindle address %s, mail login %s' % (
+            'set' if cfg['KINDLE_EMAIL'] else 'MISSING', 'set' if cfg['GMAIL_USER'] and cfg['GMAIL_APP_PASSWORD'] else 'MISSING'))
+    else:
+        log('press-kindle up, by KOReader copy to %s. ssh key %s' % (DEST, 'found' if os.path.exists(SSH_KEY) else 'MISSING'))
     while True:
         try:
             rows = pending()
-            if rows:
+            host = None
+            if rows and DELIVERY == 'email':
                 cfg = bridge_values()       # a rotated password takes effect without a restart
+            elif rows:
+                host = find_kindle()
             for row in rows:
-                handle(row, cfg)
+                handle(row, cfg, host)
         except Exception as e:
             log('pass failed:', repr(e)[:200])
         time.sleep(POLL_SECONDS)

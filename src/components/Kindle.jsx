@@ -6,9 +6,10 @@ const STUCK_MS = 90 * 1000
 const when = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 /* Send to Kindle, for the one profile that has it. The tap queues the ask;
- * the Beelink builds the book and mails it, usually inside half a minute.
- * A second copy takes two taps, because every send is a real email and a
- * real duplicate in the Kindle library. */
+ * the Beelink builds the book and copies it into KOReader on the Kindle,
+ * inside half a minute when the Kindle is awake. Asleep or away, the send
+ * waits and goes over the next time KOReader is open on the home network.
+ * Sending again takes two taps. */
 export function useKindle(articleId, enabled) {
   const [row, setRow] = useState(null)
   const [armed, setArmed] = useState(false)
@@ -25,14 +26,16 @@ export function useKindle(articleId, enabled) {
   }, [articleId, enabled])
 
   const waiting = row?.status === 'pending'
+  // The sender writes this note when the Kindle does not answer.
+  const asleep = waiting && (row.note || '').startsWith('waiting')
   useEffect(() => {
     if (!waiting) return
     const t = setInterval(() => {
       latestKindleSend(articleId).then(setRow).catch(() => {})
       tick((n) => n + 1)
-    }, 3000)
+    }, asleep ? 15000 : 3000)
     return () => clearInterval(t)
-  }, [waiting, articleId])
+  }, [waiting, asleep, articleId])
 
   useEffect(() => {
     if (!armed) return
@@ -51,12 +54,13 @@ export function useKindle(articleId, enabled) {
   }
 
   const stuck = waiting && Date.now() - new Date(row.requested_at).getTime() > STUCK_MS
-  let label = 'Send to Kindle', short = 'Kindle', hint = 'Emails this article to your Kindle as a book.'
+  let label = 'Send to Kindle', short = 'Kindle', hint = 'Puts this article in KOReader on your Kindle, as a book.'
   if (error) { label = 'Could not send'; short = 'Failed'; hint = error }
+  else if (asleep) { label = 'Waiting for Kindle'; short = 'Waiting'; hint = 'The Kindle is asleep or away. It goes over the next time KOReader is open on home Wi-Fi.' }
   else if (stuck) { label = 'Still sending'; short = 'Sending'; hint = 'The sender on the Beelink has not picked it up yet. It goes out when the box is back.' }
-  else if (busy || waiting) { label = 'Sending to Kindle'; short = 'Sending'; hint = 'Building the book and mailing it. About half a minute.' }
-  else if (armed) { label = 'Send again?'; short = 'Again?'; hint = 'Tap once more for a second copy.' }
-  else if (row?.status === 'sent') { label = 'Sent to Kindle'; short = 'Sent'; hint = `Mailed ${when(row.sent_at || row.requested_at)}. It lands when the Kindle next syncs.` }
+  else if (busy || waiting) { label = 'Sending to Kindle'; short = 'Sending'; hint = 'Building the book and copying it over. About half a minute.' }
+  else if (armed) { label = 'Send again?'; short = 'Again?'; hint = 'Tap once more to send it again.' }
+  else if (row?.status === 'sent') { label = 'Sent to Kindle'; short = 'Sent'; hint = `On the Kindle since ${when(row.sent_at || row.requested_at)}. In KOReader, under Press.` }
   else if (row?.status === 'failed') { label = 'Kindle failed, try again'; short = 'Failed'; hint = row.error || 'The send did not go through.' }
 
   return { tap, label, short, hint, status: row?.status || null }

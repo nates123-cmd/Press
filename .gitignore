@@ -12,3 +12,4 @@ poller/chatdb-dump
 poller/state.json
 supabase/.temp
 supabase/.branches
+kindle/state

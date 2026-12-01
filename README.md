@@ -78,19 +78,25 @@ One profile has it (`profiles.kindle`, set for the chat owner in the migration);
 nobody else sees the button and the rpc refuses them. The reader's "Send to
 Kindle" and the long-press sheet call `press_send_to_kindle(article)`, which
 queues a row in `kindle_sends`. `~/apps/press-kindle` on the Beelink
-(`kindle/sender.py`, standard library only) polls every 15 s, builds an EPUB
-(text, pictures, hero as the cover) and mails it from Gmail to the
-Send-to-Kindle address. The app shows Sending, then Sent; a second copy takes
-two taps.
+(`kindle/sender.py`) polls every 15 s and builds an EPUB (text, pictures, hero
+as the cover).
+
+The Kindle is jailbroken and read in KOReader, so the book is copied over SSH
+into `/mnt/us/documents/Press/`, where KOReader's file browser shows it. The
+Kindle answers only while KOReader is open on the home network. Until then
+the send waits and the button reads "Waiting for Kindle"; nothing is lost.
+The app shows Sending, then Sent; sending again takes two taps.
 
 ```
-scp kindle/sender.py nate@100.111.77.98:apps/press-kindle/ && ssh nate@100.111.77.98 docker restart press-kindle
+scp kindle/sender.py kindle/Dockerfile kindle/docker-compose.yml nate@100.111.77.98:apps/press-kindle/
+ssh nate@100.111.77.98 'cd ~/apps/press-kindle && docker compose up -d --build'
 ssh nate@100.111.77.98 docker logs -f press-kindle
 python3 kindle/sender.py --build article.json out.epub     # build one book, send nothing
 ```
 
-The Kindle address and the Gmail login are not here and not in a Press env
-file: the container mounts the media bridge's `bridge.env` read-only and reads
-three values from it. Give someone else the button with
-`update profiles set kindle = true ...`, but the sender mails one address, so
-a second reader needs a per-profile address first.
+Nothing secret lives here or in a Press env file: the container mounts the
+Kindle SSH key read-only. `KINDLE_DELIVERY=email` mails the EPUB to the
+Send-to-Kindle address instead (stock Kindle library, which KOReader cannot
+open); the compose file says what to uncomment. Give someone else the button
+with `update profiles set kindle = true ...`, but the sender serves one
+Kindle, so a second reader needs a per-profile device first.
