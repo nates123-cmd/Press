@@ -4,10 +4,17 @@
 The app queues a row in `kindle_sends`. This loop picks it up, builds an EPUB
 from the cached article (text, pictures, a cover) and puts it on the Kindle.
 
+Auto (KINDLE_AUTO=1, the default): every article dropped in the group chat, and
+the Kindle owner's own "Just me" links, are queued here without a tap, once
+fetched, unless already read or dismissed in the app. Each one is queued at
+most once ever, so deleting it on the Kindle keeps it gone. The first run
+reaches back KINDLE_AUTO_DAYS (7). Each file's modified time is set to when it
+was shared, so KOReader sorted by date shows the newest share first.
+
 Two ways to get it there, KINDLE_DELIVERY picks one:
 
   koreader (default)  The Kindle is jailbroken and read in KOReader. The book
-      is copied over SSH into /mnt/us/documents/Press/, where KOReader's file
+      is copied over SSH into /mnt/us/documents/To Read/, where KOReader's file
       browser shows it at once. The Kindle only answers while KOReader is open
       and on the home network, so a send waits in the queue (note "waiting for
       the Kindle") until it does. Its address drifts with DHCP: the last one
@@ -56,7 +63,10 @@ STATE_DIR = os.environ.get('KINDLE_STATE', '/state')
 HOST_HINT = os.environ.get('KINDLE_HOST_HINT', '/run/kindlepush/.host')   # what kindlepush last found
 SCAN_NET = os.environ.get('KINDLE_SCAN_NET', '192.168.4.0/22')
 SCAN_EVERY = 120                        # seconds between LAN scans while the Kindle is away
-DEST = os.environ.get('KINDLE_DEST', '/mnt/us/documents/Press')
+DEST = os.environ.get('KINDLE_DEST', '/mnt/us/documents/To Read')
+AUTO = os.environ.get('KINDLE_AUTO', '1') == '1'
+AUTO_DAYS = int(os.environ.get('KINDLE_AUTO_DAYS', '7'))
+AUTO_EVERY = 60                         # seconds between looks for new shares
 WAITING = 'waiting for the Kindle'
 MAX_ATTEMPTS = 3
 MAX_IMAGES = 40
@@ -111,8 +121,58 @@ ARTICLE_COLS = 'id,url,site,status,title,byline,dek,published_at,hero_image_url,
 
 def pending():
     q = ('kindle_sends?status=eq.pending&order=requested_at&limit=5'
-         '&select=id,attempts,note,profiles(kindle),articles(' + ARTICLE_COLS + ')')
+         '&select=id,attempts,note,requested_at,profiles(kindle),articles(' + ARTICLE_COLS + ',shares(shared_at))')
     return api('GET', q) or []
+
+
+def _iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def auto_since():
+    """Shares older than this are never auto-sent. Set on the first run to
+    AUTO_DAYS back, kept in /state so a restart does not re-reach."""
+    path = os.path.join(STATE_DIR, 'auto_since')
+    got = _read(path)
+    if not got:
+        got = _iso(time.time() - AUTO_DAYS * 86400)
+        with open(path, 'w') as fh:
+            fh.write(got)
+        log('auto-send on: articles shared since', got)
+    return got
+
+
+def auto_queue():
+    """Queue every new share for each Kindle owner. Returns how many."""
+    since = max(auto_since(), _iso(time.time() - 14 * 86400))
+    owners = api('GET', 'profiles?kindle=eq.true&select=id') or []
+    if not owners:
+        return 0
+    shares = api('GET', 'shares?shared_at=gte.%s&select=article_id,profile_id,visibility,shared_at,'
+                        'articles(status)&order=shared_at&limit=500' % urllib.parse.quote(since)) or []
+    queued = 0
+    for o in owners:
+        me = o['id']
+        mine = {}
+        for sh in shares:
+            if sh.get('visibility', 'group') != 'group' and sh['profile_id'] != me:
+                continue                    # someone else's "Just me" link
+            if (sh.get('articles') or {}).get('status') != 'ready':
+                continue                    # not fetched yet (next pass), or link-only
+            mine.setdefault(sh['article_id'], sh['shared_at'])
+        if not mine:
+            continue
+        ids = ','.join(mine)
+        done = {r['article_id'] for r in api('GET', 'kindle_sends?profile_id=eq.%s&article_id=in.(%s)&select=article_id' % (me, ids)) or []}
+        seen = {r['article_id'] for r in api('GET', 'reads?profile_id=eq.%s&article_id=in.(%s)'
+                                                    '&or=(read_at.not.is.null,dismissed_at.not.is.null)&select=article_id' % (me, ids)) or []}
+        new = [{'article_id': aid, 'profile_id': me, 'note': 'auto'} for aid in mine if aid not in done and aid not in seen]
+        if new:
+            api('POST', 'kindle_sends', new)
+            queued += len(new)
+    if queued:
+        log('auto-queued %d new article%s' % (queued, '' if queued == 1 else 's'))
+    return queued
 
 
 def finish(send_id, **patch):
@@ -409,13 +469,18 @@ def find_kindle():
     return None
 
 
-def push(host, data, name):
+def push(host, data, name, stamp=None):
     """Copy the book into DEST. Written under a temporary name and renamed, so
     KOReader never lists half a file. Raises unless the size on the Kindle
-    matches."""
+    matches. stamp (unix time) becomes the file's modified time: the date sort
+    in KOReader then lists the newest share first."""
     dest = DEST + '/' + name
-    cmd = 'mkdir -p %s && cat > %s && mv %s %s && wc -c < %s' % (
-        shlex.quote(DEST), shlex.quote(dest + '.part'), shlex.quote(dest + '.part'), shlex.quote(dest), shlex.quote(dest))
+    touch = ''
+    if stamp:
+        when = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(stamp))
+        touch = ' && { TZ=UTC touch -d %s %s 2>/dev/null || true; }' % (shlex.quote(when), shlex.quote(dest))
+    cmd = 'mkdir -p %s && cat > %s && mv %s %s%s && wc -c < %s' % (
+        shlex.quote(DEST), shlex.quote(dest + '.part'), shlex.quote(dest + '.part'), shlex.quote(dest), touch, shlex.quote(dest))
     r = _ssh(host, cmd, data=data, timeout=300)
     if r.returncode != 0:
         raise RuntimeError('The Kindle refused the copy: ' + r.stderr.decode('utf-8', 'replace').strip()[-160:])
@@ -452,6 +517,15 @@ def plain(e):
     return (type(e).__name__ + ': ' + str(e))[:200]
 
 
+def share_time(row):
+    """When the article was first shared, as unix time, else None."""
+    times = [s.get('shared_at') for s in ((row.get('articles') or {}).get('shares') or []) if s.get('shared_at')]
+    try:
+        return datetime.datetime.fromisoformat(min(times).replace('Z', '+00:00')).timestamp() if times else None
+    except ValueError:
+        return None
+
+
 def handle(row, cfg, host):
     sid, a = row['id'], row.get('articles') or {}
     attempts = (row.get('attempts') or 0) + 1
@@ -475,12 +549,12 @@ def handle(row, cfg, host):
         if DELIVERY == 'email':
             mail(cfg, (a.get('title') or 'Article').strip(), data, name)
         else:
-            push(host, data, name)
+            push(host, data, name, share_time(row))
     except Exception as e:
         final = attempts >= MAX_ATTEMPTS
         log('send %s failed (try %d of %d): %r' % (sid[:8], attempts, MAX_ATTEMPTS, e))
         return finish(sid, attempts=attempts, error=plain(e), note=None, **({'status': 'failed'} if final else {}))
-    where = 'emailed' if DELIVERY == 'email' else 'in KOReader under Press'
+    where = 'emailed' if DELIVERY == 'email' else 'in KOReader under ' + DEST.rstrip('/').rsplit('/', 1)[-1]
     note = '%s: %s, %.1f MB, %d picture%s' % (where, name, len(data) / 1e6, shown, '' if shown == 1 else 's')
     if skipped:
         note += ', %d skipped' % skipped
@@ -503,8 +577,16 @@ def main():
         log('press-kindle up, by email. kindle address %s, mail login %s' % (
             'set' if cfg['KINDLE_EMAIL'] else 'MISSING', 'set' if cfg['GMAIL_USER'] and cfg['GMAIL_APP_PASSWORD'] else 'MISSING'))
     else:
-        log('press-kindle up, by KOReader copy to %s. ssh key %s' % (DEST, 'found' if os.path.exists(SSH_KEY) else 'MISSING'))
+        log('press-kindle up, by KOReader copy to %s. ssh key %s. auto %s' % (
+            DEST, 'found' if os.path.exists(SSH_KEY) else 'MISSING', 'on' if AUTO else 'off'))
+    last_auto = 0.0
     while True:
+        if AUTO and time.time() - last_auto >= AUTO_EVERY:
+            last_auto = time.time()
+            try:
+                auto_queue()
+            except Exception as e:
+                log('auto pass failed:', repr(e)[:200])
         try:
             rows = pending()
             host = None
