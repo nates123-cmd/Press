@@ -13,3 +13,4 @@ poller/state.json
 supabase/.temp
 supabase/.branches
 kindle/state
+__pycache__

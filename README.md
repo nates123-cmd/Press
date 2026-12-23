@@ -82,7 +82,7 @@ queues a row in `kindle_sends`. `~/apps/press-kindle` on the Beelink
 as the cover).
 
 The Kindle is jailbroken and read in KOReader, so the book is copied over SSH
-into `/mnt/us/documents/Press/`, where KOReader's file browser shows it. The
+into `/mnt/us/documents/To Read/`, where KOReader's file browser shows it. The
 Kindle answers only while KOReader is open on the home network. Until then
 the send waits and the button reads "Waiting for Kindle"; nothing is lost.
 The app shows Sending, then Sent; sending again takes two taps.

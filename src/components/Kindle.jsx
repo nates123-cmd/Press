@@ -60,7 +60,7 @@ export function useKindle(articleId, enabled) {
   else if (stuck) { label = 'Still sending'; short = 'Sending'; hint = 'The sender on the Beelink has not picked it up yet. It goes out when the box is back.' }
   else if (busy || waiting) { label = 'Sending to Kindle'; short = 'Sending'; hint = 'Building the book and copying it over. About half a minute.' }
   else if (armed) { label = 'Send again?'; short = 'Again?'; hint = 'Tap once more to send it again.' }
-  else if (row?.status === 'sent') { label = 'Sent to Kindle'; short = 'Sent'; hint = `On the Kindle since ${when(row.sent_at || row.requested_at)}. In KOReader, under Press.` }
+  else if (row?.status === 'sent') { label = 'Sent to Kindle'; short = 'Sent'; hint = `On the Kindle since ${when(row.sent_at || row.requested_at)}. In KOReader, under To Read.` }
   else if (row?.status === 'failed') { label = 'Kindle failed, try again'; short = 'Failed'; hint = row.error || 'The send did not go through.' }
 
   return { tap, label, short, hint, status: row?.status || null }
