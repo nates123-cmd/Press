@@ -1,0 +1,32 @@
+# Send to Kindle for Press. Lives on the Beelink at ~/apps/press-kindle.
+#
+# No env file of its own:
+#   ../press-fetcher/press.env        SUPABASE_URL, SUPABASE_SERVICE_KEY (the Press project)
+#   ~/.ssh/kindle_ed25519             the key KOReader's SSH server trusts, read-only
+#   ~/apps/kindlepush                 read-only, for the Kindle address kindlepush last found
+#   ./state                           the address that last worked here, and known_hosts
+#
+# Redeploy: scp sender.py Dockerfile docker-compose.yml, then
+#   docker compose up -d --build && docker logs -f press-kindle
+#
+# By email instead (stock Kindle library, not KOReader): set
+# KINDLE_DELIVERY=email and uncomment the bridge.env mount. sender.py reads
+# KINDLE_EMAIL, GMAIL_USER and GMAIL_APP_PASSWORD from it and nothing else.
+services:
+  press-kindle:
+    build: .
+    container_name: press-kindle
+    restart: unless-stopped
+    env_file: ../press-fetcher/press.env
+    environment:
+      KINDLE_DELIVERY: koreader
+    volumes:
+      - ./state:/state
+      - /home/nate/.ssh/kindle_ed25519:/run/kindle_key:ro
+      - /home/nate/apps/kindlepush:/run/kindlepush:ro
+      # - /home/nate/media-bridge/bridge.env:/run/bridge.env:ro
+    read_only: true
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }

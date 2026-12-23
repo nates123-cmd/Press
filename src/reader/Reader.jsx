@@ -5,6 +5,7 @@ import { indexText, locate, markRange, clearMarks, anchorFromRange } from '../li
 import { Panel } from './Panel'
 import { agoPhrase, prettyUrl } from '../components/Feed'
 import { Avatar } from '../components/Me'
+import { KindleButton, useKindle } from '../components/Kindle'
 
 function useMedia(q) {
   const [m, setM] = useState(() => window.matchMedia(q).matches)
@@ -70,6 +71,7 @@ export function Reader({ id }) {
   // On a touch screen iOS draws its own callout over the selection, so the
   // affordance lives in a bar at the bottom instead of a pill at the text.
   const touch = useMedia('(pointer: coarse)')
+  const kindle = useKindle(id, !!me.kindle && a?.status === 'ready')
 
   const reloadComments = useCallback(() => loadComments(id).then(setComments).catch((e) => setError(e.message)), [id])
 
@@ -190,6 +192,7 @@ export function Reader({ id }) {
 
   const readers = a.reads.filter((r) => r.read_at).map((r) => byId[r.profile_id]).filter(Boolean)
   const heroInBody = a.hero_image_url && a.content_html && a.content_html.includes(a.hero_image_url.split('?')[0].slice(-40))
+  const canKindle = me.kindle && a.status === 'ready'
   const commentsButton = (
     <button className="comments-btn" onClick={() => openPanel(null)}>
       <Bubble /> {liveCount > 0 ? `Comments ${liveCount}` : 'Comment'}
@@ -203,6 +206,7 @@ export function Reader({ id }) {
         <div className="tools">
           <a className="caps" href={a.url} target="_blank" rel="noopener">Open at {a.site}</a>
           <ShareButton articleId={id} title={a.title} />
+          {canKindle && <KindleButton k={kindle} short />}
           {commentsButton}
         </div>
       </div>
@@ -267,6 +271,7 @@ export function Reader({ id }) {
           <button className={`btn ${readState ? 'quiet' : ''}`} onClick={() => markRead(!readState)}>{readState ? 'Mark unread' : 'Mark read'}</button>
           {commentsButton}
           <ShareButton articleId={id} title={a.title} />
+          {canKindle && <KindleButton k={kindle} />}
           <a className="btn quiet" href={a.url} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open at {a.site}</a>
           {readers.length > 0 && (
             <span className="readers">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePress, go } from '../App'
+import { useKindle } from './Kindle'
 import { loadFeed, loadWorkers, retryFetch, subscribeFeed, shareUrl, upsertRead, deleteMyShares, setMyShareVisibility } from '../lib/press'
 import { fetchState } from '../lib/fetchState'
 import { Avatar } from './Me'
@@ -387,6 +388,7 @@ function Row({ a, byId, me, fetch, onRead, onDismiss, onHold }) {
  * own shares; if somebody else also sent it, their share stays. */
 function ActionSheet({ a, me, byId, fetch, onClose, onRead, onDismiss, onMine, onGroup, onDelete, onRetry }) {
   const [confirm, setConfirm] = useState(false)
+  const kindle = useKindle(a.id, !!me.kindle && a.status === 'ready')
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose() }
     document.addEventListener('keydown', onKey)
@@ -413,6 +415,9 @@ function ActionSheet({ a, me, byId, fetch, onClose, onRead, onDismiss, onMine, o
         <div className="act-title">{a.title || prettyUrl(a.url)}</div>
         {fetch && <div className="act-fetch">{fetch.text}</div>}
         {fetch?.retry && <button className="act" onClick={act(onRetry)}>Try again<span>Back to the front of the queue with a clean slate.</span></button>}
+        {me.kindle && a.status === 'ready' && !a.isLink && (
+          <button className="act" onClick={kindle.tap}>{kindle.label}<span>{kindle.hint}</span></button>
+        )}
         {!a.isLink && <button className="act" onClick={act(onRead)}>{a.isRead ? 'Mark as unread' : 'Mark as read'}</button>}
         <button className="act" onClick={act(onDismiss)}>Dismiss<span>Hidden for you only.</span></button>
         {a.inGroup && !me.solo && <button className="act" onClick={act(onMine)}>Move to Just me<span>{mineHint}</span></button>}

@@ -447,3 +447,13 @@ input, textarea { font: inherit; color: inherit; }
 .share-btn { color: var(--ink-3); border-color: var(--rule); }
 .share-btn:hover { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 .shared-mark { font-family: var(--font-masthead); font-size: 22px; color: var(--ink); }
+
+/* Send to Kindle: the full words on a desk, one word in the phone's top bar. */
+.kindle-short { display: none; }
+@media (max-width: 640px) {
+  .reader-top .kindle-long { display: none; }
+  .reader-top .kindle-short { display: inline; }
+  .reader-top { gap: 10px; }
+  .reader-top .tools { gap: 8px; }
+  .reader-top .comments-btn { padding: 6px 8px; }
+}
