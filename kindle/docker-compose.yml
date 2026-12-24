@@ -20,6 +20,7 @@ services:
     env_file: ../press-fetcher/press.env
     environment:
       KINDLE_DELIVERY: koreader
+      KINDLE_POLL_SECONDS: '60'      # every pass is a billed Supabase request, Kindle awake or not
     volumes:
       - ./state:/state
       - /home/nate/.ssh/kindle_ed25519:/run/kindle_key:ro
