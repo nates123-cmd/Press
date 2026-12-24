@@ -120,9 +120,18 @@ ARTICLE_COLS = 'id,url,site,status,title,byline,dek,published_at,hero_image_url,
 
 
 def pending():
-    q = ('kindle_sends?status=eq.pending&order=requested_at&limit=5'
-         '&select=id,attempts,note,requested_at,profiles(kindle),articles(' + ARTICLE_COLS + ',shares(shared_at))')
-    return api('GET', q) or []
+    """The queue, without article text. This runs every POLL_SECONDS and rows
+    can wait for days while the Kindle is away: selecting content_html here
+    cost about 1 GB of Supabase egress a day (Dec 2026)."""
+    return api('GET', 'kindle_sends?status=eq.pending&order=requested_at&limit=5&select=id,note') or []
+
+
+def load(send_id):
+    """One queued send with its whole article, or None when it is no longer pending."""
+    rows = api('GET', 'kindle_sends?id=eq.' + send_id + '&status=eq.pending'
+                      '&select=id,attempts,note,requested_at,profiles(kindle),articles('
+                      + ARTICLE_COLS + ',shares(shared_at))')
+    return rows[0] if rows else None
 
 
 def _iso(t):
@@ -527,7 +536,18 @@ def share_time(row):
 
 
 def handle(row, cfg, host):
-    sid, a = row['id'], row.get('articles') or {}
+    sid = row['id']
+    if DELIVERY != 'email' and not host:
+        # Not a failure and not a try: the Kindle is asleep. Say so once, wait.
+        # Must come before load(), so a waiting send never downloads its article.
+        if row.get('note') != WAITING:
+            finish(sid, note=WAITING, error=None)
+            log('send %s waits: the Kindle is not answering' % sid[:8])
+        return
+    row = load(sid)
+    if not row:
+        return
+    a = row.get('articles') or {}
     attempts = (row.get('attempts') or 0) + 1
     if not (row.get('profiles') or {}).get('kindle'):
         return finish(sid, status='failed', attempts=attempts, error='No Kindle is set up for this person')
@@ -535,12 +555,6 @@ def handle(row, cfg, host):
         return finish(sid, status='failed', attempts=attempts, error='The article has no cached text to send')
     if DELIVERY == 'email' and not all(cfg.values()):
         return finish(sid, status='failed', attempts=attempts, error='The Kindle address or mail login is missing on the Beelink')
-    if DELIVERY != 'email' and not host:
-        # Not a failure and not a try: the Kindle is asleep. Say so once, wait.
-        if row.get('note') != WAITING:
-            finish(sid, note=WAITING, error=None)
-            log('send %s waits: the Kindle is not answering' % sid[:8])
-        return
     try:
         data, shown, skipped = build_epub(a)
         if len(data) > MAX_EPUB_BYTES:
